@@ -332,17 +332,29 @@ select {
 }
 
 .cam-wrap {
+    position: relative;          /* якорь для оверлея с точками руки */
     background: #000;
     border-radius: 8px;
     overflow: hidden;
     max-width: 640px;
     margin: 0 auto;
+    line-height: 0;              /* убирает лишний отступ под canvas */
 }
 
 #cam {
-    width: 100%;
-    aspect-ratio: 4 / 3;
     display: block;
+    width: 100%;
+    height: auto;                /* высота по реальному соотношению сторон видео */
+}
+
+/* оверлей ровно поверх #cam: тот же размер и та же позиция */
+#hand-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
 }
 
 .cam-bar {
@@ -351,6 +363,7 @@ select {
     gap: 10px;
     margin: 12px auto 0;
     max-width: 640px;
+    flex-wrap: wrap;
 }
 
 #cam-msg {
@@ -366,26 +379,6 @@ select {
     color: var(--bad);
 }
 
-/* hand tracking overlay */
-.video-wrap {
-    position: relative;
-}
-
-#hand-overlay {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-}
-
-.hand-bar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 12px;
-}
-
 #hand-msg {
     font-size: 13px;
     color: var(--muted);
@@ -393,4 +386,8 @@ select {
 
 #hand-msg.err {
     color: var(--bad);
+}
+
+#hand-msg.ok {
+    color: var(--accent);
 }

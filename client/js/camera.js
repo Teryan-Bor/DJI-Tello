@@ -1,29 +1,31 @@
-/*
-- Tello camera (default) or PC webcam (?cam=local) for the dashboard.
-- Needs in the HTML:  <canvas id="cam"></canvas>  and  <div id="cam-status"></div>
- *
-- Tello mode:
-  1. asks the server to start the camera       POST /api/video/on
-  2. reads the raw H.264 byte stream           GET  /video
-  3. cuts it into NAL units at the 00 00 00 01 start codes
-  4. decodes them with the browser's WebCodecs VideoDecoder and draws them on the canvas
- *
-- Local webcam mode (?cam=local):
-  1. opens PC camera via navigator.mediaDevices.getUserMedia
-  2. draws frames onto <canvas id="cam"> via requestAnimationFrame
- *
-- Works in Chrome and Edge (page must be opened as http://127.0.0.1:8000 or localhost).
- */
+/* camera.js: единственный владелец видео в дашборде.
+   Два режима:
+   - Tello (по умолчанию): POST /api/video/on, GET /video, сырой H.264 -> WebCodecs -> <canvas id="cam">
+   - ?cam=local: веб-камера ПК (или камера телефона через "Связь с телефоном") -> <canvas id="cam">
+   Автозапуска нет: камера стартует только по кнопке #cam-start.
+   Для других скриптов: window.Camera = { start, stop, isLive } */
 (() => {
   const canvas = document.getElementById("cam");
   const ctx = canvas.getContext("2d");
-  const statusEl = document.getElementById("cam-msg");
-  const say = text => { statusEl.textContent = text; statusEl.hidden = !text; };
+  const btnStart = document.getElementById("cam-start");
+  const btnStop = document.getElementById("cam-stop");
+  const msg = document.getElementById("cam-msg");
 
-  const params = new URLSearchParams(window.location.search);
-  const useLocalCam = params.get("cam") === "local" || params.get("source") === "webcam";
+  const params = new URLSearchParams(location.search);
+  const LOCAL = params.get("cam") === "local" || params.get("source") === "webcam";
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let running = false;   // запуск идёт или камера работает
+  let live = false;      // пришёл хотя бы один кадр
+  let stale = false;     // кадры перестали приходить
+  let lastFrame = 0;
+  let session = 0;       // номер текущего запуска; старые циклы его проверяют и выходят
+
+  let stream = null, video = null, rafId = 0;          // локальная камера
+  let ctrl = null;                                     // отмена HTTP-потока дрона
+  let decoder = null, sps = null, pps = null, haveKey = false, ts = 0;
+  let buf = new Uint8Array(0);
+
+  const say = (text, cls = "") => { msg.textContent = text; msg.className = cls; };
   const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
   function concat(...parts) {
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -31,7 +33,7 @@
     for (const p of parts) { out.set(p, pos); pos += p.length; }
     return out;
   }
-  // position of the next 00 00 00 01 at or after "from", or -1
+  // позиция следующего 00 00 00 01 начиная с from, или -1
   function findStart(b, from) {
     for (let i = from; i + 3 < b.length; i++) {
       if (b[i + 3] === 1 && b[i + 2] === 0 && b[i + 1] === 0 && b[i] === 0) return i;
@@ -39,75 +41,59 @@
     return -1;
   }
 
-  let lastOut = 0;
+  function setButtons() {
+    btnStart.disabled = running;
+    btnStop.disabled = !running;
+  }
 
-  // ---------- local PC webcam mode ----------
-  async function runLocalCam() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      say("Webcam API is unavailable in this browser/context.");
-      return;
-    }
-
-    let stream = null;
-    let rafId = null;
-    let stopped = false;
-
-    const video = document.createElement("video");
-    video.playsInline = true;
-    video.muted = true;
-
-    const cleanup = () => {
-      stopped = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      if (stream) {
-        stream.getTracks().forEach(t => t.stop());
-        stream = null;
-      }
-      video.srcObject = null;
-    };
-
-    window.addEventListener("beforeunload", cleanup, { once: true });
-
-    while (!stopped) {
-      try {
-        say("Requesting PC camera...");
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
-        video.srcObject = stream;
-        await video.play();
-
-        const tick = () => {
-          if (stopped) return;
-          if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-            if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-              canvas.width = video.videoWidth;
-              canvas.height = video.videoHeight;
-            }
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            lastOut = Date.now();
-            say("");
-          }
-          rafId = requestAnimationFrame(tick);
-        };
-
-        rafId = requestAnimationFrame(tick);
-        return;
-      } catch (e) {
-        cleanup();
-        stopped = false;
-        say("PC camera error: " + e.message);
-        await sleep(2000);
-      }
+  function markFrame() {
+    lastFrame = Date.now();
+    if (!live || stale) {
+      live = true;
+      stale = false;
+      say("Live", "ok");
     }
   }
 
-  // ---------- Tello decoder ----------
-  let decoder = null, sps = null, pps = null, haveKey = false, ts = 0;
+  // ---------- локальная камера (?cam=local) ----------
+  async function startLocal(id) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error("getUserMedia недоступен: откройте страницу через 127.0.0.1 или localhost");
+    say("Запрашиваю камеру...");
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+      audio: false,
+    });
+    if (id !== session) {                       // остановили, пока ждали разрешение
+      s.getTracks().forEach(t => t.stop());
+      return;
+    }
+    stream = s;
+    video = document.createElement("video");
+    video.playsInline = true;
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+    if (id !== session) return;
 
+    const tick = () => {
+      if (id !== session) return;
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        markFrame();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+  }
+
+  // ---------- декодер дрона (H.264 -> WebCodecs) ----------
   function closeDecoder() {
-    if (decoder && decoder.state !== "closed") decoder.close();
+    if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (e) {} }
     decoder = null;
     haveKey = false;
   }
@@ -116,34 +102,40 @@
     const hex = n => n.toString(16).padStart(2, "0");
     decoder = new VideoDecoder({
       output: frame => {
-        if (canvas.width !== frame.displayWidth) {
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
           canvas.width = frame.displayWidth;
           canvas.height = frame.displayHeight;
         }
         ctx.drawImage(frame, 0, 0);
         frame.close();
-        lastOut = Date.now();
-        say("");
+        markFrame();
       },
-      error: e => { say("Decoder error: " + e.message); closeDecoder(); },   // restarts at next keyframe
+      error: e => {
+        console.warn("decoder:", e);
+        say("Ошибка декодера, жду следующий ключевой кадр", "err");
+        closeDecoder();
+      },
     });
-    // codec string = profile, constraint flags and level taken from the SPS bytes
-    decoder.configure({ codec: `avc1.${hex(sps[5])}${hex(sps[6])}${hex(sps[7])}`, optimizeForLatency: true });
+    // codec string: profile, constraint flags, level из байтов SPS (после 4-байтового старт-кода)
+    decoder.configure({
+      codec: `avc1.${hex(sps[5])}${hex(sps[6])}${hex(sps[7])}`,
+      optimizeForLatency: true,
+    });
   }
 
   function decode(kind, data) {
     if (!decoder || decoder.state !== "configured") return;
-    if (decoder.decodeQueueSize > 5) { haveKey = false; return; }     // falling behind: wait for next keyframe
+    if (decoder.decodeQueueSize > 5) { haveKey = false; return; }   // отстаём: ждём ключевой кадр
     decoder.decode(new EncodedVideoChunk({ type: kind, timestamp: (ts += 33333), data }));
   }
 
-  // one NAL unit, starting with 00 00 00 01
+  // один NAL-блок, начинается с 00 00 00 01
   function handleNal(nal) {
-    const type = nal[4] & 31;                     // 7 SPS, 8 PPS, 5 keyframe, 1 normal frame
+    const type = nal[4] & 31;   // 7 SPS, 8 PPS, 5 ключевой кадр, 1 обычный кадр
     if (type === 7) {
-      if (!sps || !same(sps, nal)) { sps = nal; closeDecoder(); }
+      if (!sps || !same(sps, nal)) { sps = nal.slice(); closeDecoder(); }
     } else if (type === 8) {
-      pps = nal;
+      pps = nal.slice();
     } else if (type === 5 && sps && pps) {
       if (!decoder) openDecoder();
       haveKey = true;
@@ -153,58 +145,106 @@
     }
   }
 
-  // ---------- byte stream -> NAL units ----------
-  let buf = new Uint8Array(0);
+  // поток байтов -> NAL-блоки
   function feed(chunk) {
     buf = concat(buf, chunk);
     let start = findStart(buf, 0);
-    if (start < 0) { buf = buf.slice(-3); return; }          // keep the tail, a start code may be split
-    for (; ;) {
+    if (start < 0) { buf = buf.slice(-3); return; }     // старт-код мог разорваться на границе
+    for (;;) {
       const next = findStart(buf, start + 4);
-      if (next < 0) break;                                    // last NAL is still incomplete
+      if (next < 0) break;                               // последний блок ещё не дошёл
       handleNal(buf.subarray(start, next));
       start = next;
     }
     buf = buf.slice(start);
   }
 
-  // ---------- Tello connection loop ----------
-  async function runTello() {
-    if (typeof VideoDecoder === "undefined") {
-      say("This browser cannot decode video (no WebCodecs). Use Chrome or Edge.");
-      return;
-    }
+  async function startTello(id) {
+    if (typeof VideoDecoder === "undefined")
+      throw new Error("нет WebCodecs: откройте в Chrome или Edge");
+    say("Запускаю видео дрона...");
+    const on = await (await fetch("/api/video/on", { method: "POST" })).json();
+    if (!on.ok) throw new Error(on.msg);
+    if (id !== session) return;
 
-    for (; ;) {
-      try {
-        say("Starting camera...");
-        const on = await (await fetch("/api/video/on", { method: "POST" })).json();
-        if (!on.ok) throw new Error(on.msg);
-        say("Waiting for video...");
-        const res = await fetch("/video");
-        if (!res.ok) throw new Error(await res.text());
-        buf = new Uint8Array(0);
-        closeDecoder();
-        const reader = res.body.getReader();
-        for (; ;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          feed(value);
-        }
-      } catch (e) {
-        say("Camera: " + e.message);
-      }
-      await sleep(2000);
+    ctrl = new AbortController();
+    const res = await fetch("/video", { signal: ctrl.signal });
+    if (!res.ok) throw new Error("/video ответил " + res.status);
+    say("Жду первый ключевой кадр...");
+
+    const reader = res.body.getReader();
+    buf = new Uint8Array(0);
+    closeDecoder();
+    while (id === session) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      feed(value);
+    }
+    if (id === session) {                 // поток закончился сам, а не по кнопке
+      teardown();
+      say("Поток с дрона закончился, нажмите Start camera", "err");
     }
   }
 
-  setInterval(() => {                                         // frozen picture -> say so
-    if (lastOut && Date.now() - lastOut > 3000) say("No video signal");
+  // ---------- общее ----------
+  // освобождает всё, что занято камерой; безопасно вызывать несколько раз
+  function teardown() {
+    session++;
+    running = false;
+    live = false;
+    stale = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    if (ctrl) { ctrl.abort(); ctrl = null; }
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (video) { video.srcObject = null; video = null; }
+    closeDecoder();
+    setButtons();
+  }
+
+  async function start() {
+    if (running) return;
+    running = true;
+    live = false;
+    stale = false;
+    const id = ++session;
+    setButtons();
+    try {
+      if (LOCAL) await startLocal(id);
+      else await startTello(id);
+    } catch (e) {
+      if (id !== session) return;         // остановили вручную, ошибку не показываем
+      console.error(e);
+      teardown();
+      say("Камера: " + e.message, "err");
+    }
+  }
+
+  async function stop() {
+    if (!running) return;
+    const wasLocal = LOCAL;
+    teardown();
+    say("Камера остановлена");
+    if (!wasLocal) {
+      try { await fetch("/api/video/off", { method: "POST" }); } catch (e) {}
+    }
+  }
+
+  // кадры перестали приходить -> показываем это
+  setInterval(() => {
+    if (running && live && !stale && Date.now() - lastFrame > 3000) {
+      stale = true;
+      say("Нет видеосигнала", "err");
+    }
   }, 1000);
 
-  if (useLocalCam) {
-    runLocalCam();
-  } else {
-    runTello();
-  }
+  btnStart.addEventListener("click", start);
+  btnStop.addEventListener("click", stop);
+
+  window.Camera = {
+    start,
+    stop,
+    isLive: () => running && live && !stale,
+  };
+
+  setButtons();
 })();
