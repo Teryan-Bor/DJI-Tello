@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Tello dashboard</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+
+<body>
+    <header>
+        <h1>DJI Tello dashboard</h1>
+        <div id="status" class="err">connecting</div>
+    </header>
+
+    <section class="cards" id="cards"></section>
+
+    <section class="box cam-box">
+        <h2>Camera</h2>
+        <div class="cam-wrap">
+            <canvas id="cam" width="960" height="720"></canvas>
+        </div>
+        <div class="cam-bar">
+            <button id="cam-start">Start camera</button>
+            <button id="cam-stop" disabled>Stop camera</button>
+            <button id="hand-toggle">Hand tracking: off</button>
+            <span id="cam-msg" role="status"></span>
+        </div>
+    </section>
+
+    <section class="middle">
+        <div class="box">
+            <h2>Attitude</h2>
+            <canvas id="att" width="600" height="600"></canvas>
+            <div class="att-vals">
+                <div><span>Pitch</span><b id="v-pitch">0°</b></div>
+                <div><span>Roll</span><b id="v-roll">0°</b></div>
+                <div><span>Yaw</span><b id="v-yaw">0°</b></div>
+            </div>
+        </div>
+
+        <div class="box">
+            <h2>Last 60 seconds</h2>
+            <div class="chart">
+                <div class="chart-head"><span>Battery (%)</span><b id="c-bat-v">-</b></div><canvas id="c-bat"></canvas>
+            </div>
+            <div class="chart">
+                <div class="chart-head"><span>Height (cm)</span><b id="c-h-v">-</b></div><canvas id="c-h"></canvas>
+            </div>
+            <div class="chart">
+                <div class="chart-head"><span>Temperature (°C)</span><b id="c-temp-v">-</b></div><canvas
+                    id="c-temp"></canvas>
+            </div>
+            <div class="chart">
+                <div class="chart-head"><span>Speed (cm/s)</span><b id="c-spd-v">-</b></div><canvas id="c-spd"></canvas>
+            </div>
+        </div>
+
+        <div class="box">
+            <h2>Motion and mission pad</h2>
+            <table id="table"></table>
+        </div>
+    </section>
+
+    <section class="box">
+        <h2>Flight controls</h2>
+        <div class="controls">
+            <div>
+                <div class="group-title">Flight</div>
+                <div class="flight">
+                    <button class="takeoff" data-cmd="takeoff">Take off</button>
+                    <button class="land" data-cmd="land">Land</button>
+                    <button data-cmd="hover" data-urgent>Hover (stop moving)</button>
+                    <button class="estop" data-cmd="emergency" data-urgent>Emergency stop (motors off)</button>
+                </div>
+            </div>
+
+            <div>
+                <div class="group-title">Height and rotation</div>
+                <div class="pad">
+                    <button data-cmd="ccw" data-kind="angle">⟲ Left</button>
+                    <button data-cmd="up" data-kind="dist">▲ Up</button>
+                    <button data-cmd="cw" data-kind="angle">Right ⟳</button>
+                    <span class="empty"></span>
+                    <button data-cmd="down" data-kind="dist">▼ Down</button>
+                    <span class="empty"></span>
+                </div>
+                <div class="step">
+                    <label for="angle">Turn by</label>
+                    <select id="angle">
+                        <option>15</option>
+                        <option selected>45</option>
+                        <option>90</option>
+                        <option>180</option>
+                    </select> °
+                </div>
+            </div>
+
+            <div>
+                <div class="group-title">Move</div>
+                <div class="pad">
+                    <span class="empty"></span>
+                    <button data-cmd="forward" data-kind="dist">▲ Forward</button>
+                    <span class="empty"></span>
+                    <button data-cmd="left" data-kind="dist">◀ Left</button>
+                    <button data-cmd="back" data-kind="dist">▼ Back</button>
+                    <button data-cmd="right" data-kind="dist">Right ▶</button>
+                </div>
+                <div class="step">
+                    <label for="dist">Move by</label>
+                    <select id="dist">
+                        <option>20</option>
+                        <option>30</option>
+                        <option selected>50</option>
+                        <option>100</option>
+                    </select> cm
+                </div>
+            </div>
+        </div>
+        <div id="msg" role="status" aria-live="polite"></div>
+    </section>
+
+    <script src="/js/script.js"></script>
+    <script src="/js/camera.js"></script>
+    <script src="/js/hands.js"></script>
+</body>
+
+</html>
