@@ -17,7 +17,7 @@
 (() => {
   const canvas = document.getElementById("cam");
   const ctx = canvas.getContext("2d");
-  const statusEl = document.getElementById("cam-status");
+  const statusEl = document.getElementById("cam-msg");
   const say = text => { statusEl.textContent = text; statusEl.hidden = !text; };
 
   const params = new URLSearchParams(window.location.search);

@@ -6,7 +6,7 @@
   const cam = document.getElementById("cam");
   const ov = document.getElementById("hand-overlay");
   const btn = document.getElementById("hand-toggle");
-  const msg = document.getElementById("hand-msg");
+  const msg = document.getElementById("cam-msg");
 
   const BONES = [
     [0, 1],
@@ -49,18 +49,17 @@
   };
 
   async function load() {
-    say("loading hand model...");
-    const base = "/vendor";
+    camSay("loading hand model...");
+    const localBase = "/vendor";
     const { HandLandmarker, FilesetResolver } = await import(
-      base + "/vision_bundle.mjs"
+      localBase + "/vision_bundle.mjs"
     );
-    const files = await FilesetResolver.forVisionTasks(base + "/wasm");
-    landmarker = await HandLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: base + "/hand_landmarker.task" },
+    const files = await FilesetResolver.forVisionTasks(localBase + "/wasm");
+    hands.lm = await HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: localBase + "/hand_landmarker.task" },
       runningMode: "VIDEO",
-      numHands: 1,
+      numHands: 2,
     });
-    say("");
   }
 
   // finger extended = tip farther from the wrist than its middle joint (works at any hand rotation)

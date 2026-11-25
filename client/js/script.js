@@ -155,8 +155,17 @@ async function send(btn) {
 }
 btns.forEach(b => b.addEventListener("click", () => send(b)));
 
-/* ---------- camera (H.264 from Flask -> WebCodecs -> canvas) ---------- */
-const cam = { ctrl: null, dec: null, live: false };
+/* ---------- camera (PC webcam via ?cam=local OR H.264 from Flask) ---------- */
+const cam = {
+  ctrl: null,
+  dec: null,
+  live: false,
+  local: new URLSearchParams(location.search).get("cam") === "local",
+  stream: null,
+  video: null,
+  raf: 0,
+};
+
 function camSay(t, c) { const m = $("cam-msg"); m.textContent = t; m.className = c || ""; }
 function camButtons(running) { $("cam-start").disabled = running; $("cam-stop").disabled = !running; }
 
@@ -178,8 +187,26 @@ function drawFrame(f) {
   if (c.width !== f.displayWidth || c.height !== f.displayHeight) { c.width = f.displayWidth; c.height = f.displayHeight; }
   c.getContext("2d").drawImage(f, 0, 0);
   if (hands.on) detectHands(c);
-  f.close();
+  if (typeof f.close === "function") f.close();
   if (!cam.live) { cam.live = true; camSay("live", "ok"); }
+}
+
+function pumpLocalCam() {
+  const c = $("cam"), v = cam.video;
+  const tick = () => {
+    if (!cam.local || !cam.stream) return;
+    if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+      if (c.width !== v.videoWidth || c.height !== v.videoHeight) {
+        c.width = v.videoWidth;
+        c.height = v.videoHeight;
+      }
+      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+      if (hands.on) detectHands(c);
+      if (!cam.live) { cam.live = true; camSay("live", "ok"); }
+    }
+    cam.raf = requestAnimationFrame(tick);
+  };
+  cam.raf = requestAnimationFrame(tick);
 }
 
 async function pumpVideo(reader) {
@@ -220,7 +247,7 @@ async function pumpVideo(reader) {
     const starts = findStarts(buf);
     if (!starts.length) { buf = buf.slice(Math.max(0, buf.length - 2)); continue; }
 
-    for (let k = 0; k < starts.length - 1; k++) {   // the last NAL may be incomplete, keep it
+    for (let k = 0; k < starts.length - 1; k++) {
       const begin = starts[k] + 3;
       let end = starts[k + 1];
       while (end > begin && buf[end - 1] === 0) end--;
@@ -236,8 +263,41 @@ async function pumpVideo(reader) {
 }
 
 async function startCamera() {
-  if (!("VideoDecoder" in window)) { camSay("this browser has no WebCodecs (use Chrome, Edge or Safari)", "err"); return; }
-  camButtons(true); cam.live = false;
+  camButtons(true);
+  cam.live = false;
+
+  if (cam.local) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      camSay("getUserMedia unavailable in this browser/context", "err");
+      camButtons(false);
+      return;
+    }
+    camSay("requesting PC camera...");
+    try {
+      const v = document.createElement("video");
+      v.playsInline = true;
+      v.muted = true;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { 
+          width: { ideal: 1280 }, 
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 30 }
+        },
+        audio: false,
+      });
+      cam.stream = stream;
+      cam.video = v;
+      v.srcObject = stream;
+      await v.play();
+      pumpLocalCam();
+    } catch (e) {
+      camSay("PC camera: " + e.message, "err");
+      closeCamera();
+    }
+    return;
+  }
+
+  if (!("VideoDecoder" in window)) { camSay("this browser has no WebCodecs (use Chrome, Edge or Safari)", "err"); camButtons(false); return; }
   camSay("starting stream...");
   try {
     const r = await fetch("/api/video/on", { method: "POST" });
@@ -256,21 +316,27 @@ async function startCamera() {
 }
 
 function closeCamera() {
+  if (cam.raf) { cancelAnimationFrame(cam.raf); cam.raf = 0; }
+  if (cam.stream) { cam.stream.getTracks().forEach(t => t.stop()); cam.stream = null; }
+  if (cam.video) { cam.video.srcObject = null; cam.video = null; }
   if (cam.ctrl) { cam.ctrl.abort(); cam.ctrl = null; }
   if (cam.dec && cam.dec.state !== "closed") { try { cam.dec.close(); } catch (e) {} }
-  cam.dec = null; cam.live = false;
+  cam.dec = null;
+  cam.live = false;
   camButtons(false);
 }
 
 async function stopCamera() {
+  const wasLocal = cam.local;
   closeCamera();
   camSay("stopped");
-  try { await fetch("/api/video/off", { method: "POST" }); } catch (e) {}
+  if (!wasLocal) {
+    try { await fetch("/api/video/off", { method: "POST" }); } catch (e) {}
+  }
 }
 
 $("cam-start").addEventListener("click", startCamera);
 $("cam-stop").addEventListener("click", stopCamera);
-
 /* ---------- hand landmarks (MediaPipe Tasks in the browser, no pip package) ---------- */
 const hands = { lm: null, on: false, last: 0 };
 const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
@@ -304,10 +370,13 @@ function gesture(p, w, h) {
 }
 
 // called from drawFrame: the canvas holds the clean video frame, we then draw on top of it
+const HAND_INTERVAL_MS = 80; // ~12.5 детекций/сек, видео при этом идёт плавно
+
 function detectHands(c) {
   if (!hands.lm) return;
   const now = performance.now();
-  if (now <= hands.last) return;               // timestamps must increase
+  if (now - hands.last < HAND_INTERVAL_MS) return;
+  if (now <= hands.last) return;
   hands.last = now;
   let res;
   try { res = hands.lm.detectForVideo(c, now); } catch (e) { return; }
